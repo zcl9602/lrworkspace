@@ -1222,6 +1222,16 @@ impl McpServer {
                 let record = executor.execute_read_only(workspace, command, working_dir.as_deref(), &Default::default()).await?;
                 serde_json::json!({"mode":"read-only", "result":record})
             }
+            ExecutionRoute::LoginSetup => {
+                lrworkspace_core::permission::validate_login_setup_command(command)
+                    .map_err(CoreError::PermissionDenied)?;
+                if args.get("background").and_then(Value::as_bool).unwrap_or(true) {
+                    lrworkspace_remote::tasks::start_login_setup(&executor, &self.config, workspace, command, working_dir.as_deref()).await?
+                } else {
+                    let record = executor.execute_mcp_guarded(workspace, command, working_dir.as_deref(), &Default::default()).await?;
+                    serde_json::json!({"mode":"login-setup","execution_path":"login-setup","connection_chain":[workspace.connection.host],"result":record})
+                }
+            }
             ExecutionRoute::Cluster => {
                 if compute_node.is_some() && execution_path=="submit" {
                     return Err(CoreError::Validation("compute_node conflicts with execution_path=submit".into()));
@@ -1362,7 +1372,7 @@ fn elicitation_for_request(request: &JsonRpcRequest) -> Option<Value> {
                 "requestedSchema": {
                     "type": "object",
                     "properties": {
-                        "node_execution_mode": {"type": "string", "title": "SSH node behavior", "enum": ["submit_only", "single_server", "direct_compute"], "description": "submit_only never runs workloads on the login endpoint; cluster measures actual spare CPU/memory through login-to-compute SSH, or submits to the scheduler. single_server permits explicit force=direct on a standalone server; default execution remains cluster; direct_compute is its legacy alias"},
+                        "node_execution_mode": {"type": "string", "title": "SSH node behavior", "enum": ["submit_only", "single_server", "direct_compute"], "description": "submit_only never runs compute workloads on the login endpoint (cluster measures actual spare CPU/memory through login-to-compute SSH or submits to the scheduler; force=login-setup permits allowlisted resource downloads and software installation on the login endpoint). single_server permits explicit force=direct on a standalone server; default execution remains cluster; direct_compute is its legacy alias"},
                         "confirmed": {"type": "boolean", "title": "I confirm this node behavior", "default": false}
                     },
                     "required": ["node_execution_mode", "confirmed"]
@@ -1478,7 +1488,7 @@ fn tool_definitions() -> Vec<ToolDefinition> {
         tool("workspace_read_file", "Preview bounded UTF-8 text or PNG/JPEG/GIF/WebP images from work/data roots. Images return native MCP image content. auto tries rsync then SCP; base64 SSH is explicit only. For full/binary files use workspace_download_file, never workspace_run base64. No persistent local copy.", rooted_path, &["relative_path"]),
         tool("workspace_download_file", "Download any file from work/data roots to a NEW local file. local_path accepts absolute paths, ~/ under the local user home, or relative paths under workspace_discover.local_working_dir (the MCP server's working directory, which may differ from the agent project). Streams through rsync, falls back to SCP; no automatic base64. Never overwrites an existing file. Returns the resolved absolute path, size, actual transport and fallback reasons, without file contents. Parent directory must exist. No project registration required.", serde_json::json!({"workspace_id":{"type":"string"},"root":{"type":"string","default":"work"},"relative_path":{"type":"string"},"local_path":{"type":"string","description":"New destination: absolute, ~/..., or relative to workspace_discover.local_working_dir. Parent directory must exist."},"transport":{"type":"string","enum":["auto","rsync","scp"],"default":"auto"},"timeout_sec":{"type":"integer","minimum":1,"default":120}}), &["relative_path","local_path"]),
         tool("workspace_write_file", "Upload a file from the agent's own project via local_path, or supply UTF-8 content. Exactly one input is required. Writes stay under the remote work root; no local project registration. transport=rsync/scp/base64 is strict; auto tries rsync then SCP without base64 fallback. Returns the actual transport.", serde_json::json!({"workspace_id":{"type":"string"},"root":{"type":"string","enum":["work"],"default":"work"},"relative_path":{"type":"string"},"content":{"type":"string"},"local_path":{"type":"string","description":"Existing file in the agent's own local project"},"transport":{"type":"string","enum":["auto","rsync","scp","base64"],"default":"auto"},"timeout_sec":{"type":"integer","minimum":1,"default":120}}), &["relative_path"]),
-        tool("workspace_run", "For file/image transfer use workspace_read_file/download_file/write_file; do not run base64 to move files. Run independent commands under real SSH permissions. Cluster ALWAYS connects local -> registered login -> compute. NEVER run local SSH directly to compute nodes. Auto measures actual host availability (at least 3 idle CPU equivalents and more than 20% available RAM), including allocated nodes; if none qualifies, submit to Slurm/PBS. execution_path=submit or batch resources force scheduler submission. Never execute workloads on the login endpoint. SSH workloads default to background=true and return a durable task_id; monitor via workspace_task_status/logs and workspace_tasks. background=false waits for output. direct is only for explicitly configured standalone servers. timeout_sec budgets SSH operations, not the lifetime of detached tasks. No automatic replay after an uncertain launch.", serde_json::json!({"workspace_id":{"type":"string"},"command":{"type":"string"},"working_dir":{"type":"string"},"compute_node":{"type":"string","description":"Optional explicit compute hostname, verified against fresh scheduler inventory and allowed partitions; omitted means automatic discovery."},"execution_path":{"type":["string","null"],"enum":["auto","ssh","submit","cluster","compute-node","compute_node","direct","submit-only","read-only","read_only",null],"default":"auto","description":"Usually omit. Transport hint: auto measures compute availability through the login endpoint, then chooses SSH or scheduler; ssh requires compute SSH in cluster mode; submit forces the scheduler. force selects the execution mode. Legacy cluster/compute-node/direct path hints are normalized without allowing login-node workloads."},"background":{"type":"boolean","default":true},"batch":batch_schema(),"force":{"type":"string","enum":["direct","cluster","read-only"],"default":"cluster"},"timeout_sec":{"type":"integer","minimum":1,"default":120}}), &["command"]),
+        tool("workspace_run", "For file/image transfer use workspace_read_file/download_file/write_file; do not run base64 to move files. Run independent commands under real SSH permissions. Cluster ALWAYS connects local -> registered login -> compute. NEVER run local SSH directly to compute nodes. Auto measures actual host availability (at least 3 idle CPU equivalents and more than 20% available RAM), including allocated nodes; if none qualifies, submit to Slurm/PBS. execution_path=submit or batch resources force scheduler submission. Compute workloads never execute on a submit_only login endpoint; use force=login-setup for allowlisted resource downloads (wget/curl/git/aria2c/ascp/prefetch/datasets/rclone/aws/gsutil/hf/rsync/scp) and software/env installs (conda/mamba/micromamba/pixi/pip/uv/apptainer-pull/cargo/npm/spack) on the login node (foreground or background task). SSH and login-setup tasks default to background=true and return a durable task_id; monitor via workspace_task_status/logs and workspace_tasks. background=false waits for output. direct is only for explicitly configured standalone servers. timeout_sec budgets SSH operations, not the lifetime of detached tasks. No automatic replay after an uncertain launch.", serde_json::json!({"workspace_id":{"type":"string"},"command":{"type":"string"},"working_dir":{"type":"string"},"compute_node":{"type":"string","description":"Optional explicit compute hostname, verified against fresh scheduler inventory and allowed partitions; omitted means automatic discovery."},"execution_path":{"type":["string","null"],"enum":["auto","ssh","submit","cluster","compute-node","compute_node","direct","submit-only","read-only","read_only","login-setup","login_setup",null],"default":"auto","description":"Usually omit. Transport hint: auto measures compute availability through the login endpoint, then chooses SSH or scheduler; ssh requires compute SSH in cluster mode; submit forces the scheduler. force selects the execution mode (cluster, direct, read-only, login-setup). Legacy cluster/compute-node/direct path hints are normalized without allowing login-node compute workloads."},"background":{"type":"boolean","default":true},"batch":batch_schema(),"force":{"type":"string","enum":["direct","cluster","read-only","login-setup"],"default":"cluster"},"timeout_sec":{"type":"integer","minimum":1,"default":120}}), &["command"]),
         tool("workspace_tasks", "List independent SSH task handles in this workspace without contacting a server. Returned states are last observations; query task_id for live state. Never deletes tasks or logs.", serde_json::json!({"workspace_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":20}}), &[]),
         tool("workspace_task_status", "Read one SSH task's live state, exit code and actual hostname without waiting for other commands. Unknown is not success. Handles survive MCP restart.", serde_json::json!({"workspace_id":{"type":"string"},"task_id":{"type":"string"},"timeout_sec":{"type":"integer","minimum":1,"default":120}}), &["task_id"]),
         tool("workspace_task_logs", "Read independent bounded stdout/stderr tails and live task state. Output is read on the recorded compute node; empty output is not completion evidence.", serde_json::json!({"workspace_id":{"type":"string"},"task_id":{"type":"string"},"max_bytes":{"type":"integer","minimum":1,"maximum":65536,"default":16384},"timeout_sec":{"type":"integer","minimum":1,"default":120}}), &["task_id"]),
@@ -1867,7 +1877,7 @@ mod tests {
         assert!(write.input_schema["properties"].get("transport").is_some());
         assert_eq!(write.input_schema["required"], serde_json::json!(["relative_path"]));
         let run = tool_definitions().into_iter().find(|tool| tool.name == "workspace_run").unwrap();
-        assert_eq!(run.input_schema["properties"]["force"]["enum"], serde_json::json!(["direct", "cluster", "read-only"]));
+        assert_eq!(run.input_schema["properties"]["force"]["enum"], serde_json::json!(["direct", "cluster", "read-only", "login-setup"]));
         assert_eq!(run.input_schema["properties"]["timeout_sec"]["default"], 120);
         assert_eq!(run.input_schema["properties"]["compute_node"]["type"], "string");
     }
@@ -1929,5 +1939,47 @@ mod tests {
             NodeExecutionMode::DirectCompute
         );
         assert!(parse_node_execution_mode("direct").is_err());
+    }
+
+    #[tokio::test]
+    async fn login_setup_enforces_allowlist_and_mode_boundaries() {
+        let root = std::env::temp_dir().join(format!("lrw-login-setup-{}", Uuid::new_v4()));
+        let config = LrWorkspaceConfig { data_dir: root.clone(), ..Default::default() };
+        let mut workspace: Workspace = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(), "name": "fixture", "display_name": "fixture",
+            "connection": {"host": "fixture.invalid", "user": "fixture", "port": 22, "auth": "agent", "jump_hosts": []},
+            "remote_work_dir": "/work", "remote_data_dirs": [], "node_execution_mode": "submit_only", "authorized": true,
+            "created_at": chrono::Utc::now(), "last_accessed_at": chrono::Utc::now(), "file_threshold_bytes": 1048576, "config": {}
+        })).unwrap();
+        workspace_store::save_workspace(&config, &workspace).unwrap();
+        let server = McpServer::new(config.clone(), AgentKind::CliAgent).unwrap();
+
+        // Compute workload under force=login-setup is rejected before SSH.
+        let compute_err = server.call_tool("workspace_run", serde_json::json!({
+            "workspace_id": workspace.id, "force": "login-setup", "command": "minimap2 -t 8 ref.fa reads.fq"
+        }).as_object().unwrap()).await;
+        assert!(matches!(compute_err, Err(CoreError::PermissionDenied(_))), "{compute_err:?}");
+
+        // Batch resources and compute_node conflict with login-setup.
+        let batch_err = server.call_tool("workspace_run", serde_json::json!({
+            "workspace_id": workspace.id, "force": "login-setup", "command": "wget https://example.org/a", "batch": {"cpu": 2}
+        }).as_object().unwrap()).await;
+        assert!(matches!(batch_err, Err(CoreError::Validation(_))), "{batch_err:?}");
+
+        let node_err = server.call_tool("workspace_run", serde_json::json!({
+            "workspace_id": workspace.id, "force": "login-setup", "command": "wget https://example.org/a", "compute_node": "compute01"
+        }).as_object().unwrap()).await;
+        assert!(matches!(node_err, Err(CoreError::Validation(_))), "{node_err:?}");
+
+        // Unconfirmed workspace refuses login-setup.
+        workspace.node_execution_mode = NodeExecutionMode::Unconfirmed;
+        workspace_store::save_workspace(&config, &workspace).unwrap();
+        let unconfirmed_err = server.call_tool("workspace_run", serde_json::json!({
+            "workspace_id": workspace.id, "force": "login-setup", "command": "wget https://example.org/a"
+        }).as_object().unwrap()).await;
+        assert!(matches!(unconfirmed_err, Err(CoreError::PermissionDenied(_))), "{unconfirmed_err:?}");
+
+        drop(server);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

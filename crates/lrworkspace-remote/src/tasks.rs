@@ -145,6 +145,51 @@ pub async fn start(
             "Background workloads cannot execute on a login node".into(),
         ));
     }
+    let mode = if node.is_some() { "cluster" } else { "direct" };
+    let execution_path = if node.is_some() { "ssh" } else { "direct" };
+    start_inner(executor, config, workspace, node, command, working_dir, mode, execution_path).await
+}
+
+/// Start an independent background resource-download or software-install task
+/// on the login endpoint (permitted on confirmed `submit_only` and
+/// `direct_compute` workspaces after allowlist validation).
+pub async fn start_login_setup(
+    executor: &RemoteExecutorImpl,
+    config: &LrWorkspaceConfig,
+    workspace: &Workspace,
+    command: &str,
+    working_dir: Option<&Path>,
+) -> CoreResult<Value> {
+    if workspace.node_execution_mode == NodeExecutionMode::Unconfirmed {
+        return Err(CoreError::PermissionDenied(
+            "Confirm SSH node mode before running login-setup tasks".into(),
+        ));
+    }
+    lrworkspace_core::permission::validate_login_setup_command(command)
+        .map_err(CoreError::PermissionDenied)?;
+    start_inner(
+        executor,
+        config,
+        workspace,
+        None,
+        command,
+        working_dir,
+        "login-setup",
+        "login-setup",
+    )
+    .await
+}
+
+async fn start_inner(
+    executor: &RemoteExecutorImpl,
+    config: &LrWorkspaceConfig,
+    workspace: &Workspace,
+    node: Option<&str>,
+    command: &str,
+    working_dir: Option<&Path>,
+    mode: &str,
+    execution_path: &str,
+) -> CoreResult<Value> {
     let cwd = normalize_remote_absolute(&RemoteExecutorImpl::resolve_mcp_working_dir(
         workspace,
         working_dir,
@@ -196,7 +241,7 @@ printf 'LRW_TASK_STARTED:{id}\n'
         runner = shell_quote(&runner)
     );
     let mut task = json!({"kind":"ssh-task","task_id":id,"workspace_id":workspace.id,
-        "mode":if node.is_some(){"cluster"}else{"direct"},"execution_path":if node.is_some(){"ssh"}else{"direct"},
+        "mode":mode,"execution_path":execution_path,
         "compute_node":node,"connection_chain":if let Some(node)=node {json!([workspace.connection.host,node])}else{json!([workspace.connection.host])},"remote_host":workspace.connection.host,"remote_user":workspace.connection.user,
         "remote_port":workspace.connection.port,"work_root":workspace.remote_work_dir,"relative_directory":relative,
         "status":"starting","created_at":chrono::Utc::now(),"working_dir":cwd,

@@ -8,6 +8,7 @@
 | `run --force cluster --execution-path submit` | 登录节点提交 Slurm/PBS，任务在分配的计算节点运行 |
 | `run --force cluster --compute-node compute01` | 验证指定节点属于本次清单后，经登录节点 SSH 运行，不自动重提 |
 | `run --force direct` | 已确认的单服务器执行 |
+| `run --force login-setup` | 在登录节点执行白名单资源下载与软件安装（`submit_only` 可用，支持前后台任务，拒绝计算 workload） |
 
 集群连接链路始终是 **本机 → 已注册登录节点 → 计算节点**。`compute_node` 是从登录节点访问的目标；agent 不应在本机直接 SSH 该节点，也不能通过重注册为单服务器绕过此链路。返回的 `connection_chain` 显示实际两跳端点。
 

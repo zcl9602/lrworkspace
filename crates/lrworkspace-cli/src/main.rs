@@ -186,9 +186,11 @@ enum Commands {
     Run {
         #[arg(long)]
         workspace: Option<String>,
-        #[arg(long, help = "Execution route: cluster, direct, or read-only", value_parser = clap::builder::PossibleValuesParser::new([
+        #[arg(long, help = "Execution route: cluster, direct, read-only, or login-setup", value_parser = clap::builder::PossibleValuesParser::new([
             clap::builder::PossibleValue::new("direct"), clap::builder::PossibleValue::new("cluster"),
-            clap::builder::PossibleValue::new("read-only"), clap::builder::PossibleValue::new("compute-node").hide(true),
+            clap::builder::PossibleValue::new("read-only"), clap::builder::PossibleValue::new("login-setup"),
+            clap::builder::PossibleValue::new("login_setup").hide(true),
+            clap::builder::PossibleValue::new("compute-node").hide(true),
         ]))]
         force: Option<String>,
         /// Optional compute hostname; omitted selects by measured spare CPU/memory.
@@ -200,6 +202,7 @@ enum Commands {
             clap::builder::PossibleValue::new("direct").hide(true), clap::builder::PossibleValue::new("cluster").hide(true),
             clap::builder::PossibleValue::new("compute-node").hide(true), clap::builder::PossibleValue::new("compute_node").hide(true),
             clap::builder::PossibleValue::new("submit-only").hide(true), clap::builder::PossibleValue::new("read-only").hide(true),
+            clap::builder::PossibleValue::new("login-setup").hide(true), clap::builder::PossibleValue::new("login_setup").hide(true),
         ]))]
         execution_path: String,
         /// Start an independent task and return its task ID immediately.
@@ -888,6 +891,18 @@ async fn run_guarded(
         }
         let record = app.executor.execute_read_only(workspace, command, working_dir, &Default::default()).await?;
         return Ok(serde_json::json!({"mode":"read-only", "result":record}));
+    }
+    if route == ExecutionRoute::LoginSetup {
+        lrworkspace_core::permission::validate_login_setup_command(command)
+            .map_err(CoreError::PermissionDenied)?;
+        if background {
+            return lrworkspace_remote::tasks::start_login_setup(&app.executor, &app.config, workspace, command, working_dir).await;
+        }
+        let record = app
+            .executor
+            .execute_mcp_guarded(workspace, command, working_dir, &Default::default())
+            .await?;
+        return Ok(serde_json::json!({"mode": "login-setup", "execution_path": "login-setup", "connection_chain": [workspace.connection.host], "result": record}));
     }
     if route == ExecutionRoute::Cluster {
         if (compute_node.is_some() && execution_path=="submit") || (has_batch && execution_path=="ssh") {

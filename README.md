@@ -1,6 +1,6 @@
 # Local Remote Workspace（LRW）
 
-LRW 通过本机 CLI/MCP 和 SSH 访问远程工作区：查看文件、上传 agent 已完成的文件，以及执行命令或提交计算作业。当前版本为 **0.6.7**。
+LRW 通过本机 CLI/MCP 和 SSH 访问远程工作区：查看文件、上传 agent 已完成的文件，以及执行命令或提交计算作业。当前版本为 **0.6.8**。
 
 ```text
 agent 自己的项目 → rw / lrworkspace-mcp → SSH → 远程 work / data 根
@@ -20,6 +20,7 @@ agent 自己的项目 → rw / lrworkspace-mcp → SSH → 远程 work / data �
 | `cluster` | 默认自动发现可用计算节点并 SSH 运行；没有可用节点时 Slurm/PBS 提交；可指定 `--compute-node HOST` 或强制 `--execution-path submit` |
 | `direct` | 单服务器模式，在已确认的服务器上直接执行 |
 | `read-only` / `rw ro` | 在 SSH endpoint 执行白名单查询 |
+| `login-setup` | 在 `submit_only` / 单服务器登录节点执行白名单资源下载与软件安装（支持前后台任务，拒绝计算 workload） |
 
 `--force compute-node` 仍仅是 `cluster` 的旧别名；参数 `--compute-node HOST` 可指定目标；省略时依据新发现的调度器状态自动选节点，不需要用户每次指定。所有 workload 默认 cluster（包括旧 `direct_compute` 注册），`submit_only` 工作区拒绝 direct；`--node-mode single-server` 允许显式 `--force direct`（兼容旧 `direct-compute`，存储值仍为 `direct_compute`）；未确认角色时拒绝 workload。
 
@@ -96,6 +97,8 @@ Windows 产物为原生 `.exe`；Linux/macOS 使用同一数据模型。运行�
 0.6.5 修复合法计算节点 DNS 别名被身份校验误拒：主机名不同时，须同时符合清单目标的 DNS 规范名和 SSH 实际连接地址。节点探测与调度回退错误保留失败原因，`workspace_discover` 显示当前服务进程版本，便于发现客户端仍启动旧程序。
 
 0.6.6 按实际剩余资源选择计算节点：空闲 CPU 能力至少 3 核，且可用内存超过 20%，允许使用实际未满载的 alloc/mixed 节点。每次测量和执行均走本机 → 登录节点 → 计算节点，返回连接链路及资源观测。该快照不是调度器配额预留；旧任务监控不受新任务入场门槛影响。
+
+0.6.8 支持在 `submit_only` 登录节点通过 `force=login-setup`（CLI `--force login-setup`）执行白名单资源下载（`wget`/`curl`/`git clone`/`aria2c`/`ascp`/`prefetch`/`datasets`/`rclone copy`/`aws s3`/`gsutil`/`hf`/`rsync`/`scp`）与软件/环境安装（`conda`/`mamba`/`micromamba`/`pixi`/`pip`/`uv`/`python -m pip`/`apptainer pull`/`cargo`/`npm`/`spack` 等），兼容前后台独立任务（`background=true` 返回 `task_id`）。计算 workload 与 `conda run`/`pixi run`/`uv run`/`apptainer exec`/`bash script.sh` 等执行入口仍被严格拒绝，只能走 `cluster`。
 
 ## License
 

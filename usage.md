@@ -85,14 +85,15 @@ Cygwin SSH 和 Win32 SSH agent 不保证互通。配套 SSH 读取用户 SSH con
 
 | 工作区节点模式 | 默认执行 | 限制 |
 |---|---|---|
-| `submit_only` | cluster | 自动发现可用计算节点并 SSH；不可用时调度提交；拒绝登录节点 direct |
+| `submit_only` | cluster | 自动发现可用计算节点并 SSH；不可用时调度提交；拒绝登录节点 direct；允许 `--force login-setup` 在登录节点执行白名单下载/安装 |
 | `single_server`（存储兼容 `direct_compute`） | cluster | 允许显式 `--force direct`；CLI 配置用 `--node-mode single-server` |
 | `unconfirmed` | 拒绝 workload | 先确认节点角色；仍可用只读查询 |
 
-单次请求只保留三种入口：
+单次请求保留四种入口：
 
 ```text
 rw run --workspace research --force cluster -- bash scripts/run.sh
+rw run --workspace research --force login-setup --background -- pixi add samtools bedtools
 rw run --workspace research --force direct --timeout-secs 300 -- bash scripts/test.sh
 rw ro --workspace research -- squeue -u alice
 ```
